@@ -4,6 +4,7 @@ import {
   RACE_DURATION_MS,
   computeRaceStats,
   formatCountdown,
+  formatRaceDurationLabel,
 } from "@/lib/scoring";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,9 +17,14 @@ import {
 
 type Prompt = { id: string; theme: string; text: string };
 
-type RacePhase = "loading" | "countdown" | "ready" | "racing" | "finished";
+type RacePhase = "loading" | "setup" | "countdown" | "ready" | "racing" | "finished";
 
 const STORAGE_KEY = "tr-player-name";
+
+function getStoredPlayerName(): string | null {
+  if (typeof window === "undefined") return null;
+  return sessionStorage.getItem(STORAGE_KEY);
+}
 
 export function RaceClient() {
   const router = useRouter();
@@ -27,6 +33,7 @@ export function RaceClient() {
   const endRaceRef = useRef<(() => void) | null>(null);
 
   const [playerName, setPlayerName] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -60,7 +67,7 @@ export function RaceClient() {
       setSubmitted(false);
       startTimeRef.current = null;
       setCountdownSeconds(3);
-      setPhase("countdown");
+      setPhase("setup");
     } catch {
       setLoadError("Could not load a prompt. Try again.");
       setPhase("ready");
@@ -68,13 +75,18 @@ export function RaceClient() {
   }, []);
 
   useEffect(() => {
-    const name = sessionStorage.getItem(STORAGE_KEY);
+    const name = getStoredPlayerName();
+    setHydrated(true);
     if (!name) {
       router.replace("/");
       return;
     }
     setPlayerName(name);
-    void loadPrompt();
+
+    const loadTimer = window.setTimeout(() => {
+      void loadPrompt();
+    }, 0);
+    return () => window.clearTimeout(loadTimer);
   }, [loadPrompt, router]);
 
   const finishRace = useCallback(async () => {
@@ -104,8 +116,14 @@ export function RaceClient() {
       });
 
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
-        throw new Error(data.error ?? "Failed to submit score");
+        let message = "Failed to submit score";
+        try {
+          const data = (await res.json()) as { error?: string };
+          message = data.error ?? message;
+        } catch {
+          // Non-JSON error body — keep default message.
+        }
+        throw new Error(message);
       }
 
       setSubmitted(true);
@@ -149,7 +167,6 @@ export function RaceClient() {
   useEffect(() => {
     if (phase !== "countdown") return;
 
-    setCountdownSeconds(3);
     const startedAt = Date.now();
     const tick = window.setInterval(() => {
       const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
@@ -165,6 +182,19 @@ export function RaceClient() {
 
     return () => window.clearInterval(tick);
   }, [phase]);
+
+  function beginCountdown() {
+    if (!prompt || phase === "racing") return;
+    setTypedText("");
+    setRemainingMs(RACE_DURATION_MS);
+    setLiveWpm(0);
+    setFinalStats(null);
+    setSubmitError(null);
+    setSubmitted(false);
+    startTimeRef.current = null;
+    setCountdownSeconds(3);
+    setPhase("countdown");
+  }
 
   function startRace() {
     if (!prompt || phase !== "ready") return;
@@ -207,12 +237,16 @@ export function RaceClient() {
     setSubmitted(false);
     startTimeRef.current = null;
     setCountdownSeconds(3);
-    setPhase("countdown");
+    setPhase("setup");
   }
 
   function changeName() {
     sessionStorage.removeItem(STORAGE_KEY);
     router.push("/");
+  }
+
+  if (!hydrated) {
+    return <p className="text-zinc-400">Loading...</p>;
   }
 
   if (!playerName) {
@@ -222,10 +256,9 @@ export function RaceClient() {
   }
 
   const hudCountdown =
-    (phase === "ready" || phase === "countdown") &&
-    startTimeRef.current === null
-      ? "0:30"
-      : formatCountdown(remainingMs);
+    phase === "racing" || phase === "finished"
+      ? formatCountdown(remainingMs)
+      : formatCountdown(RACE_DURATION_MS);
 
   const hudWpm =
     phase === "finished" && finalStats ? finalStats.wpm : liveWpm;
@@ -320,9 +353,9 @@ export function RaceClient() {
             <div className="mb-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-red-300">
-                  Change the prompt style
+                  Choose the prompt style
                 </p>
-                {phase === "racing" ? (
+                {phase === "racing" || phase === "countdown" ? (
                   <p className="text-xs text-zinc-500">
                     Finish this race to switch
                   </p>
@@ -336,13 +369,13 @@ export function RaceClient() {
                       key={option.id}
                       type="button"
                       onClick={() => selectPrompt(option)}
-                      disabled={phase === "racing"}
+                      disabled={phase === "racing" || phase === "countdown"}
                       className={
                         "rounded-full border px-3 py-1.5 text-sm font-medium transition " +
                         (isSelected
                           ? "border-red-400 bg-red-500 text-white shadow-[0_0_18px_rgba(239,68,68,0.25)]"
                           : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-red-500/70 hover:text-red-100") +
-                        (phase === "racing"
+                        (phase === "racing" || phase === "countdown"
                           ? " cursor-not-allowed opacity-50"
                           : "")
                       }
@@ -355,13 +388,23 @@ export function RaceClient() {
             </div>
           ) : null}
 
+          {phase === "setup" ? (
+            <button
+              type="button"
+              onClick={beginCountdown}
+              className="mb-4 w-full rounded-lg bg-red-500 px-4 py-3 font-medium text-zinc-950 transition hover:bg-red-400"
+            >
+              Start
+            </button>
+          ) : null}
+
           <textarea
             ref={inputRef}
             value={typedText}
             onChange={(e) => onTypedChange(e.target.value)}
             onKeyDown={onKeyDown}
-            disabled={phase === "finished" || phase === "countdown"}
-            readOnly={phase === "finished" || phase === "countdown"}
+            disabled={phase === "finished" || phase === "countdown" || phase === "setup"}
+            readOnly={phase === "finished" || phase === "countdown" || phase === "setup"}
             className="sr-only"
             autoComplete="off"
             autoCorrect="off"
@@ -375,9 +418,16 @@ export function RaceClient() {
             </p>
           ) : null}
 
+          {phase === "setup" ? (
+            <p className="text-sm text-zinc-500">
+              Pick a prompt style, then start the countdown when you are ready.
+            </p>
+          ) : null}
+
           {phase === "ready" ? (
             <p className="text-sm text-zinc-500">
-              Go! Start typing to begin the 30 second race timer.
+              Go! Start typing to begin the {formatRaceDurationLabel()} race
+              timer.
             </p>
           ) : null}
         </>

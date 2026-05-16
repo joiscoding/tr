@@ -1,5 +1,10 @@
 export const RACE_DURATION_MS = 30_000;
 
+export function formatRaceDurationLabel(): string {
+  const seconds = RACE_DURATION_MS / 1000;
+  return `${seconds} second${seconds === 1 ? "" : "s"}`;
+}
+
 export type RaceStats = {
   correctChars: number;
   typedChars: number;
